@@ -8,7 +8,8 @@ use xcore::settings::{Applies, Kind, Presence, Setting, Settings};
 /// Every setting a Location takes beyond its address, the S3 endpoint,
 /// `https://s3.<region>.amazonaws.com`. The access key ID is
 /// `access_key_id`; its secret access key is the Location's `secret`, never
-/// a setting.
+/// a setting. A Send Location's `name` is the capability's pattern
+/// (`transport::file_name::PATTERN`).
 pub const SETTINGS: &Settings = &Settings {
     technology: env!("CARGO_PKG_NAME"),
     settings: &[
@@ -32,10 +33,11 @@ pub const SETTINGS: &Settings = &Settings {
             name: "prefix",
             kind: Kind::Text,
             presence: Presence::Optional,
-            meaning: "The key prefix a Receive Location takes objects under, in/; the \
-                      whole bucket when left out.",
-            applies: Applies::Receive,
+            meaning: "The key prefix a Receive Location takes objects under and a Send \
+                      Location puts each under, in/; the whole bucket when left out.",
+            applies: Applies::Both,
         },
+        transport::file_name::PATTERN,
         transport::configured::timeout(
             Applies::Both,
             None,

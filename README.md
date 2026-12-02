@@ -26,9 +26,24 @@ The get and the delete hold to the `ETag` the listing gave, in `If-Match` (`Clie
 
 A send target is read by `net::Target` in [xmip-core-library-net](https://github.com/IlleNilsson/xmip-core-library-net), the one reading of a URI every technology calls: scheme, authority, path and decoded query. Until 2026-09-28 it was read through the transport capability's `socket::target`, which split it on its first slash and left the query in the path.
 
+## What a send writes
+
+A Send Location's address is the endpoint alone, and every send names the empty target (`Configured::own_target`, `transport::destination::OWN`): the bucket its `bucket` setting names. Each Message is put there as one object, its key the Location's `prefix` and the name the file family names a file by, written once in the transport capability (`transport::file_name::Naming::placed`; ADR-0024, amendment 2026-12-02): the name the Message was received under, `file.name` in its context; where it carries none, the Send Location's `name` pattern, `{message}` in it the Message's identifier; or the identifier alone. A name naming a path (`..`, `sub/order.edi`) is refused in words, permanently, and nothing is put; the key is percent-encoded on the wire as every key is (`codec::percent`). An object already under the key is written over, as S3 does: two Messages received under one name leave the last one's object. A test or a tool that sends bytes it holds names the key itself, a key alone — its folder kept, `in/order.edi` — or `aws-s3://bucket/key`; a name without a folder is put under the prefix. Until 2026-12-02 a Send Location put every Message under its endpoint's URL as the key, each over the one before (open problem 172).
+
+```toml
+[[applications.send_ports]]
+name = "Billing"
+address = "aws-s3://https://s3.eu-north-1.amazonaws.com"
+[applications.send_ports.settings]
+region = "eu-north-1"
+bucket = "billing"
+prefix = "out/"                  # out/order-1001.edi, for order-1001.edi dropped in
+name = "order-{message}.edi"     # out/order-<identifier>.edi, for one received otherwise
+```
+
 ## The declaration
 
-What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `region`, `access_key_id`, `bucket`, `prefix` and `timeout`, and `SCHEMES`, `aws-s3`; `access_key_id` is the AWS crate's, which this crate's declaration takes by that crate's own `declaration` feature. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check an aws-s3 Location's settings, its `access_key_id` among them, though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
+What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `region`, `access_key_id`, `bucket`, `prefix` — a Receive Location's and a Send Location's — the capability's `name` (`transport::file_name::PATTERN`) and `timeout`, and `SCHEMES`, `aws-s3`; `access_key_id` is the AWS crate's, which this crate's declaration takes by that crate's own `declaration` feature. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check an aws-s3 Location's settings, its `access_key_id` among them, though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
 
 ## Verification
 
