@@ -20,6 +20,7 @@
 
 use std::time::Duration;
 
+use transport::Outgoing;
 use transport::error::{Result, protocol_error};
 use transport::listed::AsListed;
 
@@ -135,13 +136,18 @@ impl Client {
         })
     }
 
-    /// Store `bytes` as the object at `key` in `bucket`, over whatever is
-    /// there: a Send Location's put.
+    /// Store `body` as the object at `key` in `bucket`, over whatever is
+    /// there: a Send Location's put. Signature Version 4 signs the
+    /// payload's SHA-256 before the request goes, so the Message is read
+    /// twice from its start — once to hash it, once as it is sent — and
+    /// held neither time (open problem 38, 2026-12-02).
     ///
     /// # Errors
-    /// Where the endpoint refused or could not be reached.
-    pub fn put(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
-        self.call(stored(bucket, key, bytes)).map(|_| ())
+    /// Where the endpoint refused or could not be reached, or `body` could
+    /// not be read.
+    pub fn put(&self, bucket: &str, key: &str, body: &Outgoing<'_>) -> Result<()> {
+        let payload = sigv4::payload_hash(body)?;
+        judge(self.answer_from(stored(bucket, key), &payload, body)?).map(|_| ())
     }
 
     /// Store `bytes` as the object at `key` in `bucket` where no object is
@@ -157,7 +163,7 @@ impl Client {
     /// Where the endpoint refused or could not be reached, or stored it
     /// without saying its `ETag`.
     pub fn put_new(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<Option<String>> {
-        let new = || stored(bucket, key, bytes).header("If-None-Match", "*");
+        let new = || stored(bucket, key).header("If-None-Match", "*").body(bytes);
         let answer = self.answer(new())?;
         let answer = if answer.status == CONFLICT {
             self.answer(new())?
@@ -173,13 +179,28 @@ impl Client {
 
     /// What the endpoint answered `request`, signed, with its status not
     /// yet judged: a condition's answer is read from it first.
-    fn answer(&self, request: Request) -> Result<Response> {
-        let signed = self.signer.sign(
+    fn answer(&self, mut request: Request) -> Result<Response> {
+        let body = std::mem::take(&mut request.body);
+        let held = Outgoing::held(&body);
+        let payload = sigv4::payload_hash(&held)?;
+        self.answer_from(request, &payload, &held)
+    }
+
+    /// What the endpoint answered `request`'s head, signed for `payload`,
+    /// the SHA-256 of `body`, which is written after it as it is read.
+    fn answer_from(
+        &self,
+        request: Request,
+        payload: &str,
+        body: &Outgoing<'_>,
+    ) -> Result<Response> {
+        let signed = self.signer.sign_hashed(
             request.header("Host", &self.endpoint.authority()),
             &sigv4::now(),
+            payload,
         );
         self.connections
-            .exchange(&self.endpoint, self.timeout, Offer::Http11, &signed)
+            .exchange_from(&self.endpoint, self.timeout, Offer::Http11, &signed, body)
     }
 }
 
@@ -200,11 +221,10 @@ fn object(bucket: &str, key: &str) -> String {
     format!("/{}/{}", encode(bucket, false), encode(key, true))
 }
 
-/// The `PUT` storing `bytes` as the object at `key` in `bucket`.
-fn stored(bucket: &str, key: &str, bytes: &[u8]) -> Request {
-    Request::new("PUT", object(bucket, key))
-        .header("Content-Type", "application/octet-stream")
-        .body(bytes)
+/// The head of the `PUT` storing an object at `key` in `bucket`, its body
+/// the object's bytes.
+fn stored(bucket: &str, key: &str) -> Request {
+    Request::new("PUT", object(bucket, key)).header("Content-Type", "application/octet-stream")
 }
 
 /// The answer to a request held to a listed `ETag`: [`AsListed::Changed`]
@@ -283,8 +303,11 @@ mod tests {
     #[test]
     fn the_calls_reach_a_session_and_come_back_shaped_as_s3_shapes_them() {
         let (client, far_end) = both_ends(7);
-        client.put("orders", "in/a b.edi", b"UNA").expect("put");
-        client.put("orders", "out/c.edi", b"UNB").expect("put");
+        for (key, bytes) in [("in/a b.edi", b"UNA"), ("out/c.edi", b"UNB")] {
+            client
+                .put("orders", key, &Outgoing::held(bytes))
+                .expect("put");
+        }
         let listed = client.list("orders", "in/").expect("list");
         assert_eq!(
             listed,
@@ -321,9 +344,11 @@ mod tests {
     #[test]
     fn a_get_or_delete_held_to_a_stale_etag_finds_it_changed_and_a_new_put_finds_it_there() {
         let (client, far_end) = both_ends(7);
-        client.put("orders", "in/a.edi", b"first").expect("put");
         client
-            .put("orders", "in/a.edi", b"second")
+            .put("orders", "in/a.edi", &Outgoing::held(b"first"))
+            .expect("put");
+        client
+            .put("orders", "in/a.edi", &Outgoing::held(b"second"))
             .expect("written again");
         let stale = "\"1\"";
         let read = held(client.get_as_listed("orders", "in/a.edi", stale));

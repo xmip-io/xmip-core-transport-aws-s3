@@ -37,6 +37,9 @@ aws = { workspace = true, default-features = false }
 # A Location's secret held in memory for the tests, from the capability's
 # test support and never a production build (ADR-0044).
 transport = { workspace = true, features = ["test-support"] }
+# The far end a Message far larger than a chunk is put to and digested at,
+# what the process held counted (`http::fixture::sent`; open problem 38).
+http = { workspace = true, features = ["test-support"] }
 
 [features]
 # The code and its declaration: the transport guide's "The declaration",

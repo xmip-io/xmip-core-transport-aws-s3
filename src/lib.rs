@@ -228,19 +228,21 @@ impl Transport for S3Transport {
     }
 
     fn sending(&self) -> transport::Sending {
-        transport::Sending::Gathered(
-            "Signature Version 4 signs the payload's SHA-256 before the request goes",
+        transport::Sending::Streamed(
+            "the body is read twice, to hash it for Signature Version 4 and as it is sent",
         )
     }
 
     /// One object, its key the prefix and the name the Message carries,
     /// else the Location's pattern's or its identifier
     /// ([`Naming::placed`]); the key a test or a tool named, where it sent
-    /// bytes it holds. An object of the key is written over, as S3 does.
+    /// bytes it holds. An object of the key is written over, as S3 does;
+    /// the Message is read from Xmip Storage twice, once to hash it and
+    /// once as it is sent, never held.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let (bucket, path) = self.resolve(target);
         let key = self.naming.placed(&outgoing, path, &self.prefix, bucket)?;
-        self.client()?.put(bucket, &key, &outgoing.gather()?)
+        self.client()?.put(bucket, &key, &outgoing)
     }
 
     fn claims(&self) -> Option<&dyn ResourceClaim> {
