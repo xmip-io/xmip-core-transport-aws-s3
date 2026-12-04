@@ -27,7 +27,7 @@ const BOUND: usize = 1024 * 1024;
 fn a_message_far_larger_than_a_chunk_is_hashed_then_put_as_it_is_read_in_bounded_memory() {
     let sent = http::fixture::sent(LENGTH, |address, outgoing| {
         let transport = S3Transport::new(format!("http://{address}"), "eu-north-1", "orders")
-            .with_credentials("AKIDBOUNDED", "bounded")
+            .with_access_key("AKIDBOUNDED")
             .timing_out_after(LOOPBACK_TIMEOUT);
         assert!(!transport.sending().gathered(), "{:?}", transport.sending());
         transport.send_from("in/large.edi", outgoing)
@@ -46,7 +46,7 @@ fn a_message_far_larger_than_a_chunk_is_hashed_then_put_as_it_is_read_in_bounded
     assert_eq!(
         drained.request.header_value("x-amz-content-sha256"),
         Some(codec::hex::encode(&digest).as_str()),
-        "signed with the hash of what was sent"
+        "carrying the hash of what was sent, which a signature signs"
     );
     assert_eq!(sent.opens, 2, "read once to hash it and once to send it");
     assert!(

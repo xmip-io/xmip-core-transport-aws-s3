@@ -1,26 +1,30 @@
 //! The far end: enough of S3 to answer one Location, and what a test or the
 //! System Tests put on loopback.
 //!
-//! Not S3. One session holds objects in memory, verifies every request
-//! against one credential, and answers the four calls with the shapes S3
-//! answers them — the listing, the object, the error with its code — and
-//! holds a `GET` or `DELETE` to its `If-Match` and a `PUT` to its
-//! `If-None-Match: *` as S3 does: 404 where a held request finds no
-//! object, 412 where the condition does not hold. A Location that needs
-//! durability, versions or a second credential talks to a store through
+//! Not S3. One session holds objects in memory, admits every request
+//! through the admission it is handed — the mechanisms' inward sides
+//! behind the gates, built where they are linked, never a signature
+//! checked here (`aws::signing::admitted`; ADR-0068) — or takes every one
+//! where it is handed none, as an open bucket does, and answers the four
+//! calls with the shapes S3 answers them — the listing, the object, the
+//! error with its code — and holds a `GET` or `DELETE` to its `If-Match`
+//! and a `PUT` to its `If-None-Match: *` as S3 does: 404 where a held
+//! request finds no object, 412 where the condition does not hold. A
+//! Location that needs durability or versions talks to a store through
 //! [`crate::Client`].
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use transport::Taken;
+use transport::admit::Admit;
 use transport::error::Result;
 
-use crate::client::signer;
+use crate::client::SERVICE;
 use crate::origin;
 use crate::xml;
-use aws::sigv4::Signer;
 use codec::percent::decode;
 use http::server;
 use net::http::{Request, Response};
@@ -41,7 +45,9 @@ pub enum Event {
 }
 
 pub struct Session {
-    signer: Signer,
+    region: String,
+    /// What admits each request, where the session is handed it.
+    admit: Option<Arc<dyn Admit>>,
     objects: BTreeMap<String, Vec<u8>>,
     /// Each object's `ETag`: the count of writes this session had made when
     /// it was written, so one written again is tagged anew.
@@ -51,11 +57,13 @@ pub struct Session {
 }
 
 impl Session {
-    /// Answer requests signed in `region` as `access_key` with `secret_key`.
+    /// Answer requests signed for S3 in `region` that `admit` admits; every
+    /// request, where it is handed none.
     #[must_use]
-    pub fn new(region: &str, access_key: &str, secret_key: &str) -> Self {
+    pub fn new(region: &str, admit: Option<Arc<dyn Admit>>) -> Self {
         Self {
-            signer: signer(region, access_key, secret_key),
+            region: region.to_string(),
+            admit,
             objects: BTreeMap::new(),
             tags: BTreeMap::new(),
             writes: 0,
@@ -100,7 +108,11 @@ impl Session {
     }
 
     fn answer(&mut self, request: &Request) -> (Event, Response) {
-        if let Err(failure) = self.signer.verify(request) {
+        let admitted = self
+            .admit
+            .as_ref()
+            .map(|admit| aws::signing::admitted(admit.as_ref(), SERVICE, &self.region, request));
+        if let Some(Err(failure)) = admitted {
             return refused(403, "SignatureDoesNotMatch", &failure.message);
         }
         let path = decode(&request.path);
@@ -229,15 +241,39 @@ fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
 mod tests {
     use super::*;
 
-    const AT: &str = "20260908T000000Z";
+    /// `request` signed as the stand-in mechanism signs by `secret`
+    /// (`transport::stand_in`; ADR-0068).
+    fn signed_by(request: Request, secret: &str) -> Request {
+        let said = format!("{} {secret}", aws::signing::SCHEME);
+        request
+            .header("Host", "s3.local")
+            .header("Authorization", &said)
+    }
 
     fn signed(request: Request) -> Request {
-        signer("r", "AKID", "secret").sign(request.header("Host", "s3.local"), AT)
+        signed_by(request, "secret")
+    }
+
+    /// A session admitting `AKID` by the stand-in, its secret `secret`.
+    fn session() -> Session {
+        let gate = http::fixture::admitting(aws::signing::OWN[0], "AKID", "secret");
+        Session::new("r", Some(gate))
+    }
+
+    #[test]
+    fn a_session_handed_no_admission_takes_every_request_and_one_handed_one_admits() {
+        let mut open = Session::new("r", None);
+        let (_, response) = open.answer(&Request::new("PUT", "/b/k").body(b"x"));
+        assert_eq!(response.status, 200, "an open bucket");
+        let (event, response) = session().answer(&Request::new("PUT", "/b/k").body(b"x"));
+        assert_eq!(event, Event::Refused("SignatureDoesNotMatch".to_string()));
+        assert_eq!(response.status, 403);
+        assert!(response.text().expect("text").contains("Authorization"));
     }
 
     #[test]
     fn a_session_answers_in_s3s_shapes_and_refuses_a_bad_signature() {
-        let mut session = Session::new("r", "AKID", "secret");
+        let mut session = session();
         let (event, response) = session.answer(&signed(Request::new("PUT", "/b/k").body(b"x")));
         assert_eq!(response.status, 200);
         assert_eq!(
@@ -263,8 +299,7 @@ mod tests {
             (Event::Deleted("aws-s3://b/k".to_string()), 204)
         );
         assert!(session.objects().is_empty());
-        let other = signer("r", "AKID", "wrong")
-            .sign(Request::new("GET", "/b/k").header("Host", "s3.local"), AT);
+        let other = signed_by(Request::new("GET", "/b/k"), "wrong");
         let (event, response) = session.answer(&other);
         assert_eq!(event, Event::Refused("SignatureDoesNotMatch".to_string()));
         assert_eq!(response.status, 403);
@@ -276,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_session_holds_a_request_to_its_condition_as_s3_does() {
-        let mut session = Session::new("r", "AKID", "secret");
+        let mut session = session();
         let held = |method: &str, header: &str, value: &str| {
             signed(Request::new(method, "/b/k").header(header, value))
         };

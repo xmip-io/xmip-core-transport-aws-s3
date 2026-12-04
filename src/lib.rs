@@ -27,11 +27,16 @@
 //! ```
 //!
 //! The endpoint, HTTP itself and the judgment of an answer come from the
-//! http technology, the percent-encoding from `net`, Signature Version 4
-//! from the AWS crate, the flat XML scan from the capability (ADR-0044). The signer
-//! lived here until 2026-09-14, when aws-sqs was found importing it, and in
-//! the http technology until the owner's ruling of 2026-09-22: what AWS
-//! speaks is the AWS crate's to share.
+//! http technology, the percent-encoding from `net`, what Signature Version
+//! 4 asks of a request from the AWS crate, the flat XML scan from the
+//! capability (ADR-0044). Each request is signed by the presenter of the
+//! identity the Location is handed — xmip-core-authenticate-aws-sigv4's,
+//! handed in by the build — and a far end admits through the admission it
+//! is handed (`http::signed`; ADR-0068, amendment 2026-12-04): nothing here
+//! computes a signature. The signer lived here until 2026-09-14, when
+//! aws-sqs was found importing it, in the http technology until the owner's
+//! ruling of 2026-09-22, and in the AWS crate until 2026-12-04, both sides
+//! (`aws::sigv4`).
 //!
 //! **One node receives an object** (ADR-0024, amendment 2026-11-20): a
 //! receive claims each object it hands over by putting `<key>.xmip-claim`
@@ -65,6 +70,8 @@ pub mod xml;
 #[cfg(feature = "default")]
 use std::net::TcpListener;
 #[cfg(feature = "default")]
+use std::sync::Arc;
+#[cfg(feature = "default")]
 use std::time::Duration;
 
 #[cfg(feature = "default")]
@@ -75,6 +82,8 @@ use http::endpoint::Connections;
 use net::{Endpoint, Target};
 #[cfg(feature = "default")]
 pub use session::{Event, Session};
+#[cfg(feature = "default")]
+use transport::admit::Admit;
 #[cfg(feature = "default")]
 use transport::error::{Result, protocol_error};
 #[cfg(feature = "default")]
@@ -89,8 +98,7 @@ use transport::{listening::Listening, socket};
 use xcore::settings::{Read, Settings};
 
 /// What the loopback pair agrees on: one bucket, one object put there, one
-/// credential in one region that the far end expects and the near end
-/// signs as.
+/// access key ID in one region that the near end signs as.
 #[cfg(feature = "default")]
 const LOOPBACK_BUCKET: &str = "probe";
 #[cfg(feature = "default")]
@@ -99,8 +107,6 @@ const LOOPBACK_OBJECT: &str = "probe.bin";
 const LOOPBACK_REGION: &str = "eu-north-1";
 #[cfg(feature = "default")]
 const LOOPBACK_ACCESS_KEY: &str = "AKIDPROBE";
-#[cfg(feature = "default")]
-const LOOPBACK_SECRET_KEY: &str = "probe";
 
 #[cfg(feature = "default")]
 #[derive(Clone)]
@@ -109,7 +115,6 @@ pub struct S3Transport {
     region: String,
     bucket: String,
     access_key: String,
-    secret_key: String,
     prefix: String,
     /// How a send names the object it puts: its Location's `name` pattern.
     naming: Naming,
@@ -120,10 +125,12 @@ pub struct S3Transport {
     /// The claims this Location makes, and the objects it refused and left
     /// in the bucket, each with its `ETag`; a clone shares them.
     claims: Claims,
-    /// The secret a Location names, the secret access key its requests are
-    /// signed with, read at each request (ADR-0019, amendment 2026-10-29;
-    /// ADR-0015, amendment 2026-11-25); `secret_key` where it names none.
-    secret: Option<transport::Secured>,
+    /// The identity its requests are signed by, the secret read at each
+    /// request (ADR-0019, amendments 2026-10-29 and 2026-12-04; ADR-0015,
+    /// amendment 2026-11-25); unsigned where it is handed none.
+    presenting: Option<transport::Presenting>,
+    /// What the far end it stands admits each request through.
+    admit: Option<Arc<dyn Admit>>,
 }
 
 #[cfg(feature = "default")]
@@ -137,21 +144,30 @@ impl S3Transport {
             region: region.to_string(),
             bucket: bucket.to_string(),
             access_key: String::new(),
-            secret_key: String::new(),
             prefix: String::new(),
             naming: Naming::default(),
             timeout: None,
             connections: Connections::new(),
             claims: Claims::new(Claimant::process()),
-            secret: None,
+            presenting: None,
+            admit: None,
         }
     }
 
-    /// Sign as this access key.
+    /// Sign as this access key ID, the one its own secret is the secret
+    /// access key of.
     #[must_use]
-    pub fn with_credentials(mut self, access_key: &str, secret_key: &str) -> Self {
+    pub fn with_access_key(mut self, access_key: &str) -> Self {
         self.access_key = access_key.to_string();
-        self.secret_key = secret_key.to_string();
+        self
+    }
+
+    /// The far end it stands ([`S3Transport::session`]) admits each request
+    /// through `admit`; one handed none takes every request, as an open
+    /// bucket does.
+    #[must_use]
+    pub fn admitting(mut self, admit: Arc<dyn Admit>) -> Self {
+        self.admit = Some(admit);
         self
     }
 
@@ -162,17 +178,14 @@ impl S3Transport {
         self
     }
 
-    /// The client this transport speaks through, signing with the secret
-    /// the Location names as it is set now.
+    /// The client this transport speaks through, each request signed by the
+    /// identity it is handed, its secret read as the request is signed.
     ///
     /// # Errors
-    /// Where the endpoint is not an HTTP URL, or the Location's secret is
-    /// not set, cannot be read or is no password
-    /// (`transport::secured::presented`).
+    /// Where the endpoint is not an HTTP URL.
     pub fn client(&self) -> Result<Client> {
-        let secret_key =
-            transport::secured::presented(self.secret.as_ref(), &self.secret_key, "aws-s3")?;
-        let client = Client::new(&self.endpoint, &self.region, &self.access_key, &secret_key)?;
+        let presenting = self.presenting.clone();
+        let client = Client::new(&self.endpoint, &self.region, &self.access_key, presenting)?;
         let client = client.sharing(self.connections.clone());
         Ok(match self.timeout {
             Some(timeout) => client.timing_out_after(timeout),
@@ -180,11 +193,12 @@ impl S3Transport {
         })
     }
 
-    /// A far end that holds this transport's credentials, for a test or the
-    /// System Tests to run on loopback.
+    /// A far end in this transport's region, admitting through what it is
+    /// handed ([`S3Transport::admitting`]), for a test or the System Tests
+    /// to run on loopback.
     #[must_use]
     pub fn session(&self) -> Session {
-        let session = Session::new(&self.region, &self.access_key, &self.secret_key);
+        let session = Session::new(&self.region, self.admit.clone());
         match self.timeout {
             Some(timeout) => session.timing_out_after(timeout),
             None => session,
@@ -255,6 +269,13 @@ impl Configured for S3Transport {
     const SETTINGS: &'static Settings = declaration::SETTINGS;
     const SCHEMES: &'static [&'static str] = declaration::SCHEMES;
 
+    /// Signature Version 4 goes in `Authorization`.
+    const FRAMES: &'static [transport::Frame] = aws::signing::FRAMES;
+
+    /// The Location's own secret is a secret access key, signing each
+    /// request by Signature Version 4.
+    const OWN: &'static [transport::Form] = aws::signing::OWN;
+
     fn timeout_kept(&mut self) -> Option<&mut dyn transport::configured::TimeoutKept> {
         Some(&mut self.timeout)
     }
@@ -280,9 +301,9 @@ impl Configured for S3Transport {
 
     /// The secret access key the Location's secret holds, signed with at
     /// each request as its `access_key_id`; refused where it names none.
-    fn secured_by(mut self, secret: transport::Secured) -> Result<Self> {
-        let secret = aws::access_key::signing_as(&self.access_key, secret)?;
-        self.secret = Some(secret);
+    fn presenting(mut self, presenting: transport::Presenting) -> Result<Self> {
+        let presenting = aws::access_key::signing_as(&self.access_key, presenting)?;
+        self.presenting = Some(presenting);
         Ok(self)
     }
 
@@ -316,12 +337,14 @@ pub fn origin(bucket: &str, key: &str) -> String {
 
 #[cfg(feature = "default")]
 impl S3Transport {
-    /// Both ends on this machine: an ephemeral local port, one credential
-    /// the far end expects and the near end signs as, the loopback timeout.
+    /// Both ends on this machine: an ephemeral local port, one access key
+    /// ID the near end signs as, the loopback timeout. The far end takes
+    /// every request until it is handed what admits one
+    /// ([`S3Transport::admitting`]).
     #[must_use]
     pub fn loopback() -> Self {
         Self::new("http://127.0.0.1:0", LOOPBACK_REGION, LOOPBACK_BUCKET)
-            .with_credentials(LOOPBACK_ACCESS_KEY, LOOPBACK_SECRET_KEY)
+            .with_access_key(LOOPBACK_ACCESS_KEY)
             .timing_out_after(LOOPBACK_TIMEOUT)
     }
 }
@@ -369,13 +392,23 @@ mod tests {
     use std::assert_matches;
     use std::thread::JoinHandle;
     use transport::Taken;
+    use transport::secured::Kept;
     use xcore::settings::Applies;
 
+    /// A Location at `endpoint` signing as `AKID` by `secret`, which the
+    /// capability's stand-in presents, and the far end it stands admitting
+    /// the stand-in's word for `secret` (ADR-0068).
     fn node(endpoint: &str, secret: &str) -> S3Transport {
+        let kept = Arc::new(Kept::default());
+        kept.set("partner-x.s3", xcore::SecretKind::Password, secret);
+        let gate = http::fixture::admitting(aws::signing::OWN[0], "AKID", secret);
         S3Transport::new(endpoint, "eu-north-1", "orders")
-            .with_credentials("AKID", secret)
+            .with_access_key("AKID")
+            .admitting(gate)
             .with_prefix("in/")
             .timing_out_after(Duration::from_secs(2))
+            .presenting(kept.presenting_in("partner-x.s3", aws::signing::OWN))
+            .expect("presents its secret")
     }
 
     #[test]
@@ -399,8 +432,8 @@ mod tests {
         assert_eq!(received.prefix, "in/");
         assert_eq!(received.timeout, Some(Duration::from_secs(5)));
         assert!(
-            received.secret_key.is_empty(),
-            "the secret is the credentials'"
+            received.presenting.is_none(),
+            "the secret is the Location's, handed apart"
         );
         let Err(refused) = S3Transport::open(endpoint, Applies::Send, &given[..1]) else {
             panic!("the bucket is required");
@@ -437,7 +470,7 @@ mod tests {
         let location = format!("aws-s3://http://{address}");
         let near = S3Transport::open(&location, Applies::Send, &given)
             .expect("built")
-            .with_credentials("AKID", "secret")
+            .with_access_key("AKID")
             .timing_out_after(Duration::from_secs(2));
         let far_end = serve(near.session(), listener, 3);
         let (own, message) = (S3Transport::own_target(&location), "0199f0a1-7c2e-7000");
@@ -756,11 +789,9 @@ mod tests {
 
     /// A Location signs as its `access_key_id` with the secret access key
     /// the secret it names holds, read at each request (ADR-0015, amendment
-    /// 2026-11-25).
+    /// 2026-11-25), by the presenter of its own form (`Configured::OWN`).
     #[test]
     fn a_location_signs_with_the_secret_it_names_as_its_access_key_id() {
-        use std::sync::Arc;
-        use transport::secured::Kept;
         use xcore::settings::Given;
         let drawn = Kept::drawn();
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
@@ -775,7 +806,7 @@ mod tests {
         let near = S3Transport::open(&endpoint, Applies::Send, &given)
             .expect("built")
             .timing_out_after(Duration::from_secs(2))
-            .secured_by(kept.secured("partner-x.s3"))
+            .presenting(kept.presenting_in("partner-x.s3", S3Transport::OWN))
             .expect("presents its secret");
         let unset = near.send("in/1.edi", b"UNA").expect_err("not set");
         assert!(
@@ -784,7 +815,8 @@ mod tests {
         );
 
         kept.set("partner-x.s3", xcore::SecretKind::Password, &drawn);
-        let far = Session::new("eu-north-1", "AKIDPROBE", &drawn);
+        let gate = http::fixture::admitting(aws::signing::OWN[0], "AKIDPROBE", &drawn);
+        let far = Session::new("eu-north-1", Some(gate));
         let far_end = serve(far.timing_out_after(Duration::from_secs(2)), listener, 1);
         near.send("in/1.edi", b"UNA")
             .expect("signed with the secret");
@@ -798,7 +830,7 @@ mod tests {
         );
 
         let unnamed = S3Transport::open(&endpoint, Applies::Send, &given[..2]).expect("built");
-        let Err(refused) = unnamed.secured_by(kept.secured("partner-x.s3")) else {
+        let Err(refused) = unnamed.presenting(kept.presenting("partner-x.s3")) else {
             panic!("no access key ID to sign as");
         };
         assert!(!refused.retryable);

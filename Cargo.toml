@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository = "https://github.com/IlleNilsson/xmip-core-transport-aws-s3"
-description = "Amazon S3 transport: Signature Version 4 over the REST API — list a prefix, get and delete each object, put a Stream as an object — a bucket prefix is a Location. A xmip-core-transport technology."
+description = "Amazon S3 transport: the REST API signed by Signature Version 4, its mechanism's module's — list a prefix, get and delete each object, put a Stream as an object — a bucket prefix is a Location. A xmip-core-transport technology."
 publish.workspace = true
 
 [lib]
@@ -27,18 +27,21 @@ http = { workspace = true, optional = true }
 # Percent-encoding (RFC 3986), written once for the estate, HTTP/1.1 on the
 # wire (`net::http`) and the URL an endpoint is (`net::Endpoint`).
 net = { workspace = true, optional = true }
-# Signature Version 4, which this crate carried with its SHA-256 and HMAC
-# until 2026-09-14; it is AWS's, and every AWS technology signs through the
-# AWS crate (ADR-0044, the owner's ruling of 2026-09-22). Its declaration
+# What Signature Version 4 asks of a request, its scope and its payload
+# hash (`aws::signing`), the signature itself the mechanism's module's,
+# reached through the presenting and admitting traits (ADR-0068). This
+# crate carried the signer until 2026-09-14, the AWS crate until
+# 2026-12-04 (ADR-0044, the owner's ruling of 2026-09-22). Its declaration
 # alone where this crate is (`access_key::ACCESS_KEY_ID`).
 aws = { workspace = true, default-features = false }
 
 [dev-dependencies]
-# A Location's secret held in memory for the tests, from the capability's
-# test support and never a production build (ADR-0044).
+# A Location's secret held in memory for the tests, presented by the
+# capability's stand-in, and never a production build (ADR-0044).
 transport = { workspace = true, features = ["test-support"] }
 # The far end a Message far larger than a chunk is put to and digested at,
-# what the process held counted (`http::fixture::sent`; open problem 38).
+# what the process held counted (`http::fixture::sent`; open problem 38),
+# and the stand-in's far end (`http::fixture::admitting`).
 http = { workspace = true, features = ["test-support"] }
 
 [features]
