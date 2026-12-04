@@ -3,7 +3,7 @@ name = "xmip-core-transport-aws-s3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-aws-s3"
+repository = "https://github.com/xmip-io/xmip-core-transport-aws-s3"
 description = "Amazon S3 transport: the REST API signed by Signature Version 4, its mechanism's module's — list a prefix, get and delete each object, put a Stream as an object — a bucket prefix is a Location. A xmip-core-transport technology."
 publish.workspace = true
 
