@@ -3,8 +3,8 @@
 //! Streams that arrive as objects in an S3 bucket. One object is one Stream,
 //! its key kept beside it.
 //!
-//! S3 is the Party drop box of the cloud era, and every object store
-//! since speaks its REST API: a bucket, keys under a prefix, four calls. A
+//! S3 is the Party drop box of hosted storage, and object stores since
+//! speak its REST API: a bucket, keys under a prefix, four calls. A
 //! Receive Location lists a prefix, gets each object as the runtime first
 //! reads it, and deletes it once the runtime accepts it after the whole
 //! receive cycle, both held to the `ETag` the listing gave — one refused
