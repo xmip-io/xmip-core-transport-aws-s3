@@ -43,6 +43,8 @@ transport = { workspace = true, features = ["test-support"] }
 # what the process held counted (`http::fixture::sent`; open problem 38),
 # and the stand-in's far end (`http::fixture::admitting`).
 http = { workspace = true, features = ["test-support"] }
+# A request signed as the stand-in signs it (`aws::fixture::signed_by`).
+aws = { workspace = true, features = ["test-support"] }
 
 [features]
 # The code and its declaration: the transport guide's "The declaration",

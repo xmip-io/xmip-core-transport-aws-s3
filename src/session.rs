@@ -22,6 +22,7 @@ use std::time::Duration;
 use transport::Taken;
 use transport::admit::Admit;
 use transport::error::Result;
+use transport::in_memory::Objects;
 
 use crate::client::SERVICE;
 use crate::origin;
@@ -50,11 +51,9 @@ pub struct Session {
     region: String,
     /// What admits each request, where the session is handed it.
     admit: Option<Arc<dyn Admit>>,
-    objects: BTreeMap<String, Vec<u8>>,
-    /// Each object's `ETag`: the count of writes this session had made when
-    /// it was written, so one written again is tagged anew.
-    tags: BTreeMap<String, u64>,
-    writes: u64,
+    /// The objects held, each stamped by the write that made it: its
+    /// `ETag`, so one written again is tagged anew.
+    objects: Objects,
     timeout: Option<Duration>,
 }
 
@@ -63,8 +62,8 @@ impl fmt::Debug for Session {
         f.debug_struct("Session")
             .field("region", &self.region)
             .field("admitting", &self.admit.is_some())
-            .field("objects", &self.objects.len())
-            .field("writes", &self.writes)
+            .field("objects", &self.objects.all().len())
+            .field("writes", &self.objects.writes())
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -78,17 +77,16 @@ impl Session {
         Self {
             region: region.to_string(),
             admit,
-            objects: BTreeMap::new(),
-            tags: BTreeMap::new(),
-            writes: 0,
+            objects: Objects::default(),
             timeout: None,
         }
     }
 
-    /// Give up on a client that stops mid-request after `timeout`.
+    /// Give up on a client that stops mid-request after `timeout`; wait as
+    /// long as the connection does where it is `None`.
     #[must_use]
-    pub const fn timing_out_after(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
+    pub const fn timing_out_after(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
         self
     }
 
@@ -96,15 +94,16 @@ impl Session {
     #[must_use]
     pub fn with_objects(mut self, objects: BTreeMap<String, Vec<u8>>) -> Self {
         for (held, bytes) in objects {
-            self.write(held, bytes);
+            // Its tag is read back from the stamp a request asks after.
+            self.objects.write(held, bytes);
         }
         self
     }
 
     /// What is held now, keyed `bucket/key`, stores and deletes included.
     #[must_use]
-    pub fn objects(&self) -> &BTreeMap<String, Vec<u8>> {
-        &self.objects
+    pub const fn objects(&self) -> &BTreeMap<String, Vec<u8>> {
+        self.objects.all()
     }
 
     /// Accept one connection on `listener`, answer its one request, and say
@@ -115,7 +114,7 @@ impl Session {
     pub fn serve_one(&mut self, listener: &TcpListener) -> Result<Event> {
         // A far end holds no Clock: its one request counts on the
         // operating system's.
-        let clock = std::sync::Arc::new(xcore::SystemClock);
+        let clock = Arc::new(xcore::SystemClock);
         server::serve_one(listener, self.timeout, clock, |request| {
             self.answer(request)
         })
@@ -149,7 +148,7 @@ impl Session {
     /// hold: `If-Match` on an object that is not there, 404, or that bears
     /// another `ETag`, 412; `If-None-Match: *` on one that is there, 412.
     fn unmet(&self, held: &str, request: &Request) -> Option<(Event, Response)> {
-        let tag = self.tags.get(held).map(|written| etag(*written));
+        let tag = self.objects.stamp(held).map(etag);
         if let Some(wanted) = request.header_value("If-Match") {
             return match tag {
                 None => Some(no_such_key()),
@@ -166,15 +165,10 @@ impl Session {
             .query_value("prefix")
             .unwrap_or_default()
             .to_string();
-        let within = format!("{bucket}/");
         let listed: Vec<(String, String)> = self
-            .tags
-            .iter()
-            .filter_map(|(held, written)| {
-                let key = held.strip_prefix(&within)?;
-                key.starts_with(&prefix)
-                    .then(|| (key.to_string(), etag(*written)))
-            })
+            .objects
+            .listed(bucket, &prefix)
+            .map(|(key, _, written)| (key.to_string(), etag(written)))
             .collect();
         let response = Response::new(200)
             .header("Content-Type", "application/xml")
@@ -201,26 +195,17 @@ impl Session {
     }
 
     fn put(&mut self, bucket: &str, key: &str, bytes: &[u8]) -> (Event, Response) {
-        let tag = self.write(format!("{bucket}/{key}"), bytes.to_vec());
+        let held = format!("{bucket}/{key}");
+        let tag = etag(self.objects.write(held, bytes.to_vec()));
         (
             Event::Stored(Taken::new(origin(bucket, key), bytes)),
             Response::new(200).header("ETag", &tag),
         )
     }
 
-    /// Hold `bytes` as `held`, tagged anew, and say its `ETag`.
-    fn write(&mut self, held: String, bytes: Vec<u8>) -> String {
-        self.writes += 1;
-        self.tags.insert(held.clone(), self.writes);
-        self.objects.insert(held, bytes);
-        etag(self.writes)
-    }
-
     fn delete(&mut self, bucket: &str, key: &str) -> (Event, Response) {
         // S3 answers 204 whether or not the key was there.
-        let held = format!("{bucket}/{key}");
-        self.objects.remove(&held);
-        self.tags.remove(&held);
+        self.objects.remove(&format!("{bucket}/{key}"));
         (Event::Deleted(origin(bucket, key)), Response::new(204))
     }
 }
@@ -254,18 +239,10 @@ fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `request` signed as the stand-in mechanism signs by `secret`
-    /// (`transport::stand_in`; ADR-0068).
-    fn signed_by(request: Request, secret: &str) -> Request {
-        let said = format!("{} {secret}", aws::signing::SCHEME);
-        request
-            .header("Host", "s3.local")
-            .header("Authorization", &said)
-    }
+    use aws::fixture::signed_by;
 
     fn signed(request: Request) -> Request {
-        signed_by(request, "secret")
+        signed_by(request, SERVICE, "secret")
     }
 
     /// A session admitting `AKID` by the stand-in, its secret `secret`.
@@ -313,7 +290,7 @@ mod tests {
             (Event::Deleted("aws-s3://b/k".to_string()), 204)
         );
         assert!(session.objects().is_empty());
-        let other = signed_by(Request::new("GET", "/b/k"), "wrong");
+        let other = signed_by(Request::new("GET", "/b/k"), SERVICE, "wrong");
         let (event, response) = session.answer(&other);
         assert_eq!(event, Event::Refused("SignatureDoesNotMatch".to_string()));
         assert_eq!(response.status, 403);

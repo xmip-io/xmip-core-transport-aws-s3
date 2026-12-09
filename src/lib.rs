@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads bytes a Party sent: a length or offset that does not fit is refused, \
+                  never a panic; a test indexes what it checked, and its panic is its failure"
+    )
+)]
 
 //! Streams that arrive as objects in an S3 bucket. One object is one Stream,
 //! its key kept beside it.
@@ -190,11 +199,9 @@ impl S3Transport {
     pub fn client(&self) -> Result<Client> {
         let presenting = self.presenting.clone();
         let client = Client::new(&self.endpoint, &self.region, &self.access_key, presenting)?;
-        let client = client.sharing(self.connections.clone());
-        Ok(match self.timeout {
-            Some(timeout) => client.timing_out_after(timeout),
-            None => client,
-        })
+        Ok(client
+            .sharing(self.connections.clone())
+            .timing_out_after(self.timeout))
     }
 
     /// A far end in this transport's region, admitting through what it is
@@ -202,11 +209,7 @@ impl S3Transport {
     /// to run on loopback.
     #[must_use]
     pub fn session(&self) -> Session {
-        let session = Session::new(&self.region, self.admit.clone());
-        match self.timeout {
-            Some(timeout) => session.timing_out_after(timeout),
-            None => session,
-        }
+        Session::new(&self.region, self.admit.clone()).timing_out_after(self.timeout)
     }
 
     /// Where a target names the bucket and key itself — `aws-s3://bucket/key`
@@ -293,9 +296,7 @@ impl Configured for S3Transport {
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         // The secret access key comes through the Location's secret.
         let mut transport = Self::new(address, settings.text("region"), settings.text("bucket"));
-        if let Some(access_key) = settings.optional_text(aws::access_key::ACCESS_KEY_ID.name) {
-            transport.access_key = access_key.to_string();
-        }
+        transport.access_key = aws::access_key::configured(settings);
         if let Some(prefix) = settings.optional_text("prefix") {
             transport = transport.with_prefix(prefix);
         }
@@ -313,7 +314,7 @@ impl Configured for S3Transport {
 
     /// The connections its clients share, an HTTP/2 one's frames in a span
     /// counted on `clock`, its node's (ADR-0068, amendment 2026-11-16).
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+    fn timed_by(mut self, clock: &Arc<dyn xcore::Clock>) -> Self {
         self.connections = self.connections.timed_by(clock);
         self
     }
@@ -346,6 +347,7 @@ mod tests {
     use std::net::TcpListener;
     use std::thread::JoinHandle;
     use transport::Taken;
+    use transport::listed::Buckets;
     use transport::loopback::Loopback;
     use transport::payload::edge_payloads;
     use transport::secured::Kept;
@@ -388,8 +390,9 @@ mod tests {
         );
         assert_eq!(received.prefix, "in/");
         assert_eq!(received.timeout, Some(Duration::from_secs(5)));
-        assert!(
-            received.presenting.is_none(),
+        assert_matches!(
+            received.presenting,
+            None,
             "the secret is the Location's, handed apart"
         );
         let Err(refused) = S3Transport::open(endpoint, Applies::Send, &given[..1]) else {
@@ -726,7 +729,7 @@ mod tests {
     fn the_loopback_returns_the_edge_payloads_whole() {
         let pair = S3Transport::loopback();
         for (name, payload) in edge_payloads() {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+            assert_eq!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }
@@ -762,7 +765,11 @@ mod tests {
         kept.set("partner-x.s3", xcore::SecretKind::Password, &drawn);
         let gate = http::fixture::admitting(aws::signing::OWN[0], "AKIDPROBE", &drawn);
         let far = Session::new("eu-north-1", Some(gate));
-        let far_end = serve(far.timing_out_after(Duration::from_secs(2)), listener, 1);
+        let far_end = serve(
+            far.timing_out_after(Some(Duration::from_secs(2))),
+            listener,
+            1,
+        );
         near.send("in/1.edi", b"UNA")
             .expect("signed with the secret");
         let (_, events) = far_end.join().expect("thread");
