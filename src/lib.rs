@@ -413,17 +413,16 @@ mod tests {
 
     #[test]
     fn s3_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::Given;
-        assert_eq!(S3Transport::SETTINGS.problems(), Vec::<String>::new());
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
+        use xcore::settings::given;
+        S3Transport::SETTINGS.assert_sound();
         let endpoint = "https://s3.eu-north-1.amazonaws.com";
-        let given = [
-            text("region", "eu-north-1"),
-            text("bucket", "orders"),
-            text("prefix", "in/"),
-            text("timeout", "5s"),
+        let receiving = [
+            given("region", "eu-north-1"),
+            given("bucket", "orders"),
+            given("prefix", "in/"),
+            given("timeout", "5s"),
         ];
-        let received = S3Transport::open(endpoint, Applies::Receive, &given).expect("built");
+        let received = S3Transport::open(endpoint, Applies::Receive, &receiving).expect("built");
         assert_eq!(received.endpoint, endpoint);
         assert_eq!(
             (received.region.as_str(), received.bucket.as_str()),
@@ -435,14 +434,14 @@ mod tests {
             received.presenting.is_none(),
             "the secret is the Location's, handed apart"
         );
-        let Err(refused) = S3Transport::open(endpoint, Applies::Send, &given[..1]) else {
+        let Err(refused) = S3Transport::open(endpoint, Applies::Send, &receiving[..1]) else {
             panic!("the bucket is required");
         };
         assert!(refused.message.contains("\"bucket\""), "{refused}");
         let named = [
-            text("region", "eu-north-1"),
-            text("bucket", "orders"),
-            text("name", "n"),
+            given("region", "eu-north-1"),
+            given("bucket", "orders"),
+            given("name", "n"),
         ];
         let Err(refused) = S3Transport::open(endpoint, Applies::Receive, &named) else {
             panic!("a Receive Location names nothing it writes");
@@ -458,14 +457,13 @@ mod tests {
     #[test]
     fn each_message_is_put_under_its_own_name_in_the_prefix() {
         use transport::file_name::received_as;
-        use xcore::settings::Given;
+        use xcore::settings::given;
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
         let given = [
-            text("region", "eu-north-1"),
-            text("bucket", "orders"),
-            text("prefix", "out/"),
-            text("name", "order-{message}.edi"),
+            given("region", "eu-north-1"),
+            given("bucket", "orders"),
+            given("prefix", "out/"),
+            given("name", "order-{message}.edi"),
         ];
         let location = format!("aws-s3://http://{address}");
         let near = S3Transport::open(&location, Applies::Send, &given)
@@ -792,15 +790,14 @@ mod tests {
     /// 2026-11-25), by the presenter of its own form (`Configured::OWN`).
     #[test]
     fn a_location_signs_with_the_secret_it_names_as_its_access_key_id() {
-        use xcore::settings::Given;
+        use xcore::settings::given;
         let drawn = Kept::drawn();
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let endpoint = format!("http://{address}");
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
         let given = [
-            text("region", "eu-north-1"),
-            text("bucket", "orders"),
-            text("access_key_id", "AKIDPROBE"),
+            given("region", "eu-north-1"),
+            given("bucket", "orders"),
+            given("access_key_id", "AKIDPROBE"),
         ];
         let kept = Arc::new(Kept::default());
         let near = S3Transport::open(&endpoint, Applies::Send, &given)
