@@ -24,6 +24,7 @@
 //!              where one is asked
 //! bucket.rs    the bucket as the capability's receive and claim reach it
 //! session.rs   the far end a test or the System Tests run on loopback
+//! loopback.rs  both ends of one exchange on this machine (ADR-0051)
 //! ```
 //!
 //! The endpoint, HTTP itself and the judgment of an answer come from the
@@ -63,12 +64,12 @@ pub mod client;
 #[cfg(feature = "declaration")]
 pub mod declaration;
 #[cfg(feature = "default")]
+mod loopback;
+#[cfg(feature = "default")]
 pub mod session;
 #[cfg(feature = "default")]
 pub mod xml;
 
-#[cfg(feature = "default")]
-use std::net::TcpListener;
 #[cfg(feature = "default")]
 use std::sync::Arc;
 #[cfg(feature = "default")]
@@ -79,35 +80,21 @@ pub use client::Client;
 #[cfg(feature = "default")]
 use http::endpoint::Connections;
 #[cfg(feature = "default")]
-use net::{Endpoint, Target};
+use net::Target;
 #[cfg(feature = "default")]
 pub use session::{Event, Session};
 #[cfg(feature = "default")]
 use transport::admit::Admit;
 #[cfg(feature = "default")]
-use transport::error::{Result, protocol_error};
-#[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-#[cfg(feature = "default")]
-use transport::{ArrivalIdentity, NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
+use transport::error::Result;
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
-use transport::{listening::Listening, socket};
+use transport::{NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
 
-/// What the loopback pair agrees on: one bucket, one object put there, one
-/// access key ID in one region that the near end signs as.
-#[cfg(feature = "default")]
-const LOOPBACK_BUCKET: &str = "probe";
-#[cfg(feature = "default")]
-const LOOPBACK_OBJECT: &str = "probe.bin";
-#[cfg(feature = "default")]
-const LOOPBACK_REGION: &str = "eu-north-1";
-#[cfg(feature = "default")]
-const LOOPBACK_ACCESS_KEY: &str = "AKIDPROBE";
-
+/// A bucket under a prefix, as a Location receives from it and sends to it.
 #[cfg(feature = "default")]
 #[derive(Clone)]
 pub struct S3Transport {
@@ -131,6 +118,23 @@ pub struct S3Transport {
     presenting: Option<transport::Presenting>,
     /// What the far end it stands admits each request through.
     admit: Option<Arc<dyn Admit>>,
+}
+
+#[cfg(feature = "default")]
+impl std::fmt::Debug for S3Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Transport")
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("access_key", &self.access_key)
+            .field("prefix", &self.prefix)
+            .field("naming", &self.naming)
+            .field("timeout", &self.timeout)
+            .field("presenting", &self.presenting)
+            .field("admitting", &self.admit.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "default")]
@@ -335,64 +339,17 @@ pub fn origin(bucket: &str, key: &str) -> String {
     format!("aws-s3://{bucket}/{key}")
 }
 
-#[cfg(feature = "default")]
-impl S3Transport {
-    /// Both ends on this machine: an ephemeral local port, one access key
-    /// ID the near end signs as, the loopback timeout. The far end takes
-    /// every request until it is handed what admits one
-    /// ([`S3Transport::admitting`]).
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("http://127.0.0.1:0", LOOPBACK_REGION, LOOPBACK_BUCKET)
-            .with_access_key(LOOPBACK_ACCESS_KEY)
-            .timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for S3Transport {
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        ArrivalIdentity::Unnamed(
-            "an object names no sender: the bucket it was taken from is in its origin",
-        )
-    }
-
-    /// A bound session waiting for its one store. S3 opens a connection per
-    /// call, so the session serves one request at a time until one stored.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let mut session = self.session();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| loop {
-                match session.serve_one(listener)? {
-                    Event::Stored(arrived) => return Ok(arrived),
-                    Event::Refused(code) => {
-                        return Err(protocol_error(format!("the session refused: {code}")));
-                    }
-                    _ => {}
-                }
-            },
-            socket::bind_tcp(&Endpoint::parse(&self.endpoint)?.address())?,
-        )))
-    }
-
-    /// Put the payload as one object, from a fresh near end signing as
-    /// this transport does, at the endpoint on `address`.
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let near = Self {
-            endpoint: format!("http://{address}"),
-            ..self.clone()
-        };
-        near.send(LOOPBACK_OBJECT, payload)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::assert_matches;
+    use std::net::TcpListener;
     use std::thread::JoinHandle;
     use transport::Taken;
+    use transport::loopback::Loopback;
+    use transport::payload::edge_payloads;
     use transport::secured::Kept;
+    use transport::socket;
     use xcore::settings::Applies;
 
     /// A Location at `endpoint` signing as `AKID` by `secret`, which the
@@ -764,19 +721,7 @@ mod tests {
         assert_eq!(pair.ceiling(), None);
     }
 
-    /// The System Tests' edge payloads, written here so the crate does not
-    /// depend on them.
-    fn edge_payloads() -> Vec<(&'static str, Vec<u8>)> {
-        vec![
-            ("empty", Vec::new()),
-            ("one byte", vec![0x2a]),
-            ("every byte", (0..=255).collect()),
-            ("nul run", vec![0; 512]),
-            ("high bytes", vec![0xff; 512]),
-            ("crlf storm", b"\r\n".repeat(400)),
-        ]
-    }
-
+    /// The capability's edge payloads (`transport::payload`).
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let pair = S3Transport::loopback();

@@ -14,6 +14,7 @@
 //! [`crate::Client`].
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,7 @@ pub enum Event {
     Refused(String),
 }
 
+/// The far end: one region's objects, held in memory.
 pub struct Session {
     region: String,
     /// What admits each request, where the session is handed it.
@@ -54,6 +56,18 @@ pub struct Session {
     tags: BTreeMap<String, u64>,
     writes: u64,
     timeout: Option<Duration>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("region", &self.region)
+            .field("admitting", &self.admit.is_some())
+            .field("objects", &self.objects.len())
+            .field("writes", &self.writes)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -108,11 +122,8 @@ impl Session {
     }
 
     fn answer(&mut self, request: &Request) -> (Event, Response) {
-        let admitted = self
-            .admit
-            .as_ref()
-            .map(|admit| aws::signing::admitted(admit.as_ref(), SERVICE, &self.region, request));
-        if let Some(Err(failure)) = admitted {
+        let admit = self.admit.as_deref();
+        if let Some(failure) = aws::signing::not_admitted(admit, SERVICE, &self.region, request) {
             return refused(403, "SignatureDoesNotMatch", &failure.message);
         }
         let path = decode(&request.path);
@@ -155,12 +166,15 @@ impl Session {
             .query_value("prefix")
             .unwrap_or_default()
             .to_string();
-        let under = format!("{bucket}/{prefix}");
+        let within = format!("{bucket}/");
         let listed: Vec<(String, String)> = self
             .tags
             .iter()
-            .filter(|(held, _)| held.starts_with(&under))
-            .map(|(held, written)| (held[bucket.len() + 1..].to_string(), etag(*written)))
+            .filter_map(|(held, written)| {
+                let key = held.strip_prefix(&within)?;
+                key.starts_with(&prefix)
+                    .then(|| (key.to_string(), etag(*written)))
+            })
             .collect();
         let response = Response::new(200)
             .header("Content-Type", "application/xml")

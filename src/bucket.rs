@@ -13,6 +13,7 @@ use transport::listed::{AsListed, Object, Store};
 use crate::{Client, S3Transport, origin};
 
 /// One bucket under one prefix, spoken to through one client.
+#[derive(Debug)]
 pub struct Bucket {
     client: Client,
     /// The bucket's own name.

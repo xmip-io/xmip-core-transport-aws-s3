@@ -18,6 +18,7 @@
 //! buckets take since 2025-09-16 (aws.amazon.com/about-aws/whats-new/
 //! 2025/09/amazon-s3-conditional-deletes-s3-general-purpose-buckets).
 
+use std::fmt;
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
@@ -35,6 +36,8 @@ use net::http::{Request, Response};
 /// second half beside the region.
 pub const SERVICE: &str = "s3";
 
+/// One S3 endpoint as a Location or an archive speaks to it, each request
+/// signed.
 pub struct Client {
     endpoint: Endpoint,
     signer: Signer,
@@ -42,6 +45,16 @@ pub struct Client {
     /// The connections kept to the service, shared with the transport
     /// that made this client.
     connections: Connections,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("endpoint", &self.endpoint)
+            .field("signer", &self.signer)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {
@@ -257,21 +270,13 @@ fn created(answer: Response) -> Result<Option<String>> {
 }
 
 /// A 2xx answer as it is; anything else as a failure naming the status and
-/// the code S3 put in the body, retryable where HTTP or S3 says come back:
-/// `SlowDown`, and `ConditionalRequestConflict`, which AWS says to retry.
+/// the code S3 put in the body (`aws::query::code`), retryable where HTTP
+/// or S3 says come back: `SlowDown`, and `ConditionalRequestConflict`,
+/// which AWS says to retry.
 fn judge(response: Response) -> Result<Response> {
-    status::judge(
-        "S3",
-        response,
-        |answer| {
-            answer
-                .text()
-                .ok()
-                .and_then(|xml| codec::xml::text(xml, "Code").ok().flatten())
-                .unwrap_or_default()
-        },
-        |code| code == "SlowDown" || code == "ConditionalRequestConflict",
-    )
+    status::judge("S3", response, aws::query::code, |code| {
+        code == "SlowDown" || code == "ConditionalRequestConflict"
+    })
 }
 
 #[cfg(test)]
