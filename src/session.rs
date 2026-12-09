@@ -132,9 +132,9 @@ impl Session {
         }
         match (request.method.as_str(), key.is_empty()) {
             ("GET", true) => self.list(bucket, request),
-            ("GET", false) => self.get(bucket, key),
-            ("PUT", false) => self.put(bucket, key, &request.body),
-            ("DELETE", false) => self.delete(bucket, key),
+            ("GET", false) => self.get(&held, bucket, key),
+            ("PUT", false) => self.put(held, bucket, key, &request.body),
+            ("DELETE", false) => self.delete(&held, bucket, key),
             _ => refused(405, "MethodNotAllowed", "not one of the four calls"),
         }
     }
@@ -165,9 +165,10 @@ impl Session {
             .listed(bucket, &prefix)
             .map(|(key, _, written)| (key.to_string(), etag(written)))
             .collect();
-        let response = Response::new(200)
-            .header("Content-Type", "application/xml")
-            .body(xml::listing(bucket, &prefix, &listed).as_bytes());
+        let response = Response {
+            body: xml::listing(bucket, &prefix, &listed).into_bytes(),
+            ..Response::new(200).header("Content-Type", "application/xml")
+        };
         (
             Event::Listed {
                 bucket: bucket.to_string(),
@@ -177,8 +178,10 @@ impl Session {
         )
     }
 
-    fn get(&self, bucket: &str, key: &str) -> (Event, Response) {
-        match self.objects.get(&format!("{bucket}/{key}")) {
+    /// `held`, `bucket/key`, answered; the next two likewise, each naming
+    /// the object by the one text the request was read into.
+    fn get(&self, held: &str, bucket: &str, key: &str) -> (Event, Response) {
+        match self.objects.get(held) {
             Some(bytes) => (
                 Event::Retrieved(origin(bucket, key)),
                 Response::new(200)
@@ -189,8 +192,7 @@ impl Session {
         }
     }
 
-    fn put(&mut self, bucket: &str, key: &str, bytes: &[u8]) -> (Event, Response) {
-        let held = format!("{bucket}/{key}");
+    fn put(&mut self, held: String, bucket: &str, key: &str, bytes: &[u8]) -> (Event, Response) {
         let tag = etag(self.objects.write(held, bytes.to_vec()));
         (
             Event::Stored(Taken::new(origin(bucket, key), bytes)),
@@ -198,9 +200,9 @@ impl Session {
         )
     }
 
-    fn delete(&mut self, bucket: &str, key: &str) -> (Event, Response) {
+    fn delete(&mut self, held: &str, bucket: &str, key: &str) -> (Event, Response) {
         // S3 answers 204 whether or not the key was there.
-        self.objects.remove(&format!("{bucket}/{key}"));
+        self.objects.remove(held);
         (Event::Deleted(origin(bucket, key)), Response::new(204))
     }
 }
@@ -225,9 +227,10 @@ fn precondition_failed() -> (Event, Response) {
 fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
     (
         Event::Refused(code.to_string()),
-        Response::new(status)
-            .header("Content-Type", "application/xml")
-            .body(xml::error(code, message).as_bytes()),
+        Response {
+            body: xml::error(code, message).into_bytes(),
+            ..Response::new(status).header("Content-Type", "application/xml")
+        },
     )
 }
 
