@@ -266,14 +266,9 @@ mod tests {
         let (kept, secret) = (Arc::new(Kept::default()), Kept::drawn());
         kept.set("partner-x.s3", SecretKind::Password, &secret);
         let gate = http::fixture::admitting(signing::OWN[0], "AKID", &secret);
-        let far_end = std::thread::spawn(move || {
-            let mut session = Session::new("eu-north-1", Some(gate))
-                .timing_out_after(Some(Duration::from_secs(2)));
-            let events: Vec<Event> = (0..requests)
-                .map(|_| session.serve_one(&listener).expect("served"))
-                .collect();
-            (session, events)
-        });
+        let session =
+            Session::new("eu-north-1", Some(gate)).timing_out_after(Some(Duration::from_secs(2)));
+        let far_end = http::fixture::serving(session, listener, requests, Session::serve_one);
         let presenting = kept.presenting_in("partner-x.s3", signing::OWN);
         let endpoint = format!("http://{address}");
         let client = Client::new(&endpoint, "eu-north-1", "AKID", Some(presenting))
@@ -400,23 +395,17 @@ mod tests {
     fn a_new_put_meeting_a_conflict_is_sent_once_more() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let far_end = std::thread::spawn(move || {
-            let clock: Arc<dyn xcore::Clock> = Arc::new(xcore::SystemClock);
             [409, 200].map(|status| {
-                http::server::serve_one(
-                    &listener,
-                    Some(Duration::from_secs(2)),
-                    Arc::clone(&clock),
-                    |r| {
-                        let conflict = crate::xml::error("ConditionalRequestConflict", "");
-                        let answer = Response::new(status);
-                        let answer = if status == 409 {
-                            answer.body(conflict.as_bytes())
-                        } else {
-                            answer.header("ETag", "\"1\"")
-                        };
-                        (r.header_value("If-None-Match").map(str::to_string), answer)
-                    },
-                )
+                http::server::serve_one_at_far_end(&listener, Some(Duration::from_secs(2)), |r| {
+                    let conflict = crate::xml::error("ConditionalRequestConflict", "");
+                    let answer = Response::new(status);
+                    let answer = if status == 409 {
+                        answer.body(conflict.as_bytes())
+                    } else {
+                        answer.header("ETag", "\"1\"")
+                    };
+                    (r.header_value("If-None-Match").map(str::to_string), answer)
+                })
                 .expect("served")
             })
         });

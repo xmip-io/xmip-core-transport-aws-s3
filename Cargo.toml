@@ -41,7 +41,8 @@ aws = { workspace = true, default-features = false }
 transport = { workspace = true, features = ["test-support"] }
 # The far end a Message far larger than a chunk is put to and digested at,
 # what the process held counted (`http::fixture::sent`; open problem 38),
-# and the stand-in's far end (`http::fixture::admitting`).
+# the stand-in's far end (`http::fixture::admitting`), and the far end's
+# thread a test serves its requests on (`http::fixture::serving`).
 http = { workspace = true, features = ["test-support"] }
 # A request signed as the stand-in signs it (`aws::fixture::signed_by`).
 aws = { workspace = true, features = ["test-support"] }
