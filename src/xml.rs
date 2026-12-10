@@ -18,30 +18,27 @@ pub const OBJECTS: Listing = Listing {
 };
 
 /// A `ListBucketResult` naming `objects` — each a key with its `ETag` —
-/// under `prefix` in `bucket`.
+/// under `prefix` in `bucket`, written into one `String` as it goes.
 #[must_use]
 pub fn listing(bucket: &str, prefix: &str, objects: &[(String, String)]) -> String {
-    let contents: Vec<String> = objects
-        .iter()
-        .map(|(key, tag)| {
-            format!(
-                "<Contents><Key>{}</Key><ETag>{}</ETag></Contents>",
-                escape(key),
-                escape(tag)
-            )
-        })
-        .collect();
-    format!(
+    let mut listing = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
          <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <Name>{}</Name><Prefix>{}</Prefix><KeyCount>{}</KeyCount>\
-         <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{}\
-         </ListBucketResult>",
+         <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>",
         escape(bucket),
         escape(prefix),
-        objects.len(),
-        contents.concat()
-    )
+        objects.len()
+    );
+    for (key, tag) in objects {
+        listing.push_str("<Contents><Key>");
+        listing.push_str(&escape(key));
+        listing.push_str("</Key><ETag>");
+        listing.push_str(&escape(tag));
+        listing.push_str("</ETag></Contents>");
+    }
+    listing.push_str("</ListBucketResult>");
+    listing
 }
 
 /// An `Error` naming `code`.

@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads bytes a Party sent: a length or offset that does not fit is refused, \
+                  never a panic; a test indexes what it checked, and its panic is its failure"
+    )
+)]
 
 //! Streams that arrive as objects in an S3 bucket. One object is one Stream,
 //! its key kept beside it.
@@ -24,6 +33,7 @@
 //!              where one is asked
 //! bucket.rs    the bucket as the capability's receive and claim reach it
 //! session.rs   the far end a test or the System Tests run on loopback
+//! loopback.rs  both ends of one exchange on this machine (ADR-0051)
 //! ```
 //!
 //! The endpoint, HTTP itself and the judgment of an answer come from the
@@ -63,12 +73,12 @@ pub mod client;
 #[cfg(feature = "declaration")]
 pub mod declaration;
 #[cfg(feature = "default")]
+mod loopback;
+#[cfg(feature = "default")]
 pub mod session;
 #[cfg(feature = "default")]
 pub mod xml;
 
-#[cfg(feature = "default")]
-use std::net::TcpListener;
 #[cfg(feature = "default")]
 use std::sync::Arc;
 #[cfg(feature = "default")]
@@ -79,35 +89,21 @@ pub use client::Client;
 #[cfg(feature = "default")]
 use http::endpoint::Connections;
 #[cfg(feature = "default")]
-use net::{Endpoint, Target};
+use net::Target;
 #[cfg(feature = "default")]
 pub use session::{Event, Session};
 #[cfg(feature = "default")]
 use transport::admit::Admit;
 #[cfg(feature = "default")]
-use transport::error::{Result, protocol_error};
-#[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-#[cfg(feature = "default")]
-use transport::{ArrivalIdentity, NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
+use transport::error::Result;
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
-use transport::{listening::Listening, socket};
+use transport::{NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
 
-/// What the loopback pair agrees on: one bucket, one object put there, one
-/// access key ID in one region that the near end signs as.
-#[cfg(feature = "default")]
-const LOOPBACK_BUCKET: &str = "probe";
-#[cfg(feature = "default")]
-const LOOPBACK_OBJECT: &str = "probe.bin";
-#[cfg(feature = "default")]
-const LOOPBACK_REGION: &str = "eu-north-1";
-#[cfg(feature = "default")]
-const LOOPBACK_ACCESS_KEY: &str = "AKIDPROBE";
-
+/// A bucket under a prefix, as a Location receives from it and sends to it.
 #[cfg(feature = "default")]
 #[derive(Clone)]
 pub struct S3Transport {
@@ -131,6 +127,23 @@ pub struct S3Transport {
     presenting: Option<transport::Presenting>,
     /// What the far end it stands admits each request through.
     admit: Option<Arc<dyn Admit>>,
+}
+
+#[cfg(feature = "default")]
+impl std::fmt::Debug for S3Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Transport")
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("access_key", &self.access_key)
+            .field("prefix", &self.prefix)
+            .field("naming", &self.naming)
+            .field("timeout", &self.timeout)
+            .field("presenting", &self.presenting)
+            .field("admitting", &self.admit.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "default")]
@@ -186,11 +199,9 @@ impl S3Transport {
     pub fn client(&self) -> Result<Client> {
         let presenting = self.presenting.clone();
         let client = Client::new(&self.endpoint, &self.region, &self.access_key, presenting)?;
-        let client = client.sharing(self.connections.clone());
-        Ok(match self.timeout {
-            Some(timeout) => client.timing_out_after(timeout),
-            None => client,
-        })
+        Ok(client
+            .sharing(self.connections.clone())
+            .timing_out_after(self.timeout))
     }
 
     /// A far end in this transport's region, admitting through what it is
@@ -198,11 +209,7 @@ impl S3Transport {
     /// to run on loopback.
     #[must_use]
     pub fn session(&self) -> Session {
-        let session = Session::new(&self.region, self.admit.clone());
-        match self.timeout {
-            Some(timeout) => session.timing_out_after(timeout),
-            None => session,
-        }
+        Session::new(&self.region, self.admit.clone()).timing_out_after(self.timeout)
     }
 
     /// Where a target names the bucket and key itself — `aws-s3://bucket/key`
@@ -289,9 +296,7 @@ impl Configured for S3Transport {
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         // The secret access key comes through the Location's secret.
         let mut transport = Self::new(address, settings.text("region"), settings.text("bucket"));
-        if let Some(access_key) = settings.optional_text(aws::access_key::ACCESS_KEY_ID.name) {
-            transport.access_key = access_key.to_string();
-        }
+        transport.access_key = aws::access_key::configured(settings);
         if let Some(prefix) = settings.optional_text("prefix") {
             transport = transport.with_prefix(prefix);
         }
@@ -309,7 +314,7 @@ impl Configured for S3Transport {
 
     /// The connections its clients share, an HTTP/2 one's frames in a span
     /// counted on `clock`, its node's (ADR-0068, amendment 2026-11-16).
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+    fn timed_by(mut self, clock: &Arc<dyn xcore::Clock>) -> Self {
         self.connections = self.connections.timed_by(clock);
         self
     }
@@ -335,64 +340,17 @@ pub fn origin(bucket: &str, key: &str) -> String {
     format!("aws-s3://{bucket}/{key}")
 }
 
-#[cfg(feature = "default")]
-impl S3Transport {
-    /// Both ends on this machine: an ephemeral local port, one access key
-    /// ID the near end signs as, the loopback timeout. The far end takes
-    /// every request until it is handed what admits one
-    /// ([`S3Transport::admitting`]).
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("http://127.0.0.1:0", LOOPBACK_REGION, LOOPBACK_BUCKET)
-            .with_access_key(LOOPBACK_ACCESS_KEY)
-            .timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for S3Transport {
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        ArrivalIdentity::Unnamed(
-            "an object names no sender: the bucket it was taken from is in its origin",
-        )
-    }
-
-    /// A bound session waiting for its one store. S3 opens a connection per
-    /// call, so the session serves one request at a time until one stored.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let mut session = self.session();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| loop {
-                match session.serve_one(listener)? {
-                    Event::Stored(arrived) => return Ok(arrived),
-                    Event::Refused(code) => {
-                        return Err(protocol_error(format!("the session refused: {code}")));
-                    }
-                    _ => {}
-                }
-            },
-            socket::bind_tcp(&Endpoint::parse(&self.endpoint)?.address())?,
-        )))
-    }
-
-    /// Put the payload as one object, from a fresh near end signing as
-    /// this transport does, at the endpoint on `address`.
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let near = Self {
-            endpoint: format!("http://{address}"),
-            ..self.clone()
-        };
-        near.send(LOOPBACK_OBJECT, payload)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http::fixture;
     use std::assert_matches;
-    use std::thread::JoinHandle;
     use transport::Taken;
+    use transport::listed::Buckets;
+    use transport::loopback::Loopback;
+    use transport::payload::edge_payloads;
     use transport::secured::Kept;
+    use transport::socket;
     use xcore::settings::Applies;
 
     /// A Location at `endpoint` signing as `AKID` by `secret`, which the
@@ -401,7 +359,7 @@ mod tests {
     fn node(endpoint: &str, secret: &str) -> S3Transport {
         let kept = Arc::new(Kept::default());
         kept.set("partner-x.s3", xcore::SecretKind::Password, secret);
-        let gate = http::fixture::admitting(aws::signing::OWN[0], "AKID", secret);
+        let gate = fixture::admitting(aws::signing::OWN[0], "AKID", secret);
         S3Transport::new(endpoint, "eu-north-1", "orders")
             .with_access_key("AKID")
             .admitting(gate)
@@ -430,8 +388,9 @@ mod tests {
         );
         assert_eq!(received.prefix, "in/");
         assert_eq!(received.timeout, Some(Duration::from_secs(5)));
-        assert!(
-            received.presenting.is_none(),
+        assert_matches!(
+            received.presenting,
+            None,
             "the secret is the Location's, handed apart"
         );
         let Err(refused) = S3Transport::open(endpoint, Applies::Send, &receiving[..1]) else {
@@ -470,7 +429,7 @@ mod tests {
             .expect("built")
             .with_access_key("AKID")
             .timing_out_after(Duration::from_secs(2));
-        let far_end = serve(near.session(), listener, 3);
+        let far_end = fixture::serving(near.session(), listener, 3, Session::serve_one);
         let (own, message) = (S3Transport::own_target(&location), "0199f0a1-7c2e-7000");
         for name in [Some("1.edi"), Some("2.edi"), None] {
             let context = received_as(name);
@@ -495,19 +454,6 @@ mod tests {
         assert_eq!(session.objects().len(), 3, "none written over another");
     }
 
-    fn serve(
-        mut session: Session,
-        listener: TcpListener,
-        requests: usize,
-    ) -> JoinHandle<(Session, Vec<Event>)> {
-        std::thread::spawn(move || {
-            let events = (0..requests)
-                .map(|_| session.serve_one(&listener).expect("served"))
-                .collect();
-            (session, events)
-        })
-    }
-
     #[test]
     fn an_object_is_got_when_read_deleted_when_accepted_and_left_when_refused_or_failed() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
@@ -515,7 +461,7 @@ mod tests {
         // Three puts; a list, three claims, the one get read, its delete,
         // its claim's, the other two claims'; a list, a claim, a get, a
         // delete, its claim's; a list to see what is left.
-        let far_end = serve(near.session(), listener, 18);
+        let far_end = fixture::serving(near.session(), listener, 18, Session::serve_one);
         near.send("in/1.edi", b"UNA:+.? '").expect("a key alone");
         near.send("aws-s3://orders/in/2.edi", b"")
             .expect("a full target");
@@ -609,7 +555,7 @@ mod tests {
         // A put; the first's list and claim; the second's list, and its
         // read of the claim it finds as it starts; the first's get, delete
         // and its claim's; the second's list.
-        let far_end = serve(first.session(), listener, 9);
+        let far_end = fixture::serving(first.session(), listener, 9, Session::serve_one);
         first.send("in/1.edi", b"once").expect("put");
         let won = first.receive().expect("listed");
         assert!(second.receive().expect("listed").is_empty(), "held");
@@ -639,7 +585,7 @@ mod tests {
         let near = node(&format!("http://{address}"), "secret");
         // A put; a list, a claim, its delete; a list; a put again; a list,
         // a claim, a get, a delete, its claim's.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = fixture::serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let refused = near.receive().expect("received").remove(0);
         refused
@@ -674,7 +620,7 @@ mod tests {
         // A put; a list, a claim, the get; the put replacing it; the delete
         // of the one read, which S3 refuses, and its claim's; a list, a
         // claim, a get, a delete and its claim's of the replacement.
-        let far_end = serve(near.session(), listener, 12);
+        let far_end = fixture::serving(near.session(), listener, 12, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         let (read, told) = read(listed);
@@ -702,7 +648,7 @@ mod tests {
         // A put; a list, a claim; the put replacing it; the get under the
         // old ETag, which S3 refuses, and its claim's delete; a list, a
         // claim, a get, a delete and its claim's of the replacement.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = fixture::serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         near.send("in/1.edi", b"second").expect("replaced");
@@ -723,7 +669,8 @@ mod tests {
     #[test]
     fn a_wrong_secret_is_refused_with_s3s_own_status_and_code() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let far_end = serve(node("http://x", "secret").session(), listener, 1);
+        let session = node("http://x", "secret").session();
+        let far_end = fixture::serving(session, listener, 1, Session::serve_one);
         let failure = node(&format!("http://{address}"), "wrong")
             .send("in/1.edi", b"x")
             .expect_err("refused");
@@ -762,24 +709,12 @@ mod tests {
         assert_eq!(pair.ceiling(), None);
     }
 
-    /// The System Tests' edge payloads, written here so the crate does not
-    /// depend on them.
-    fn edge_payloads() -> Vec<(&'static str, Vec<u8>)> {
-        vec![
-            ("empty", Vec::new()),
-            ("one byte", vec![0x2a]),
-            ("every byte", (0..=255).collect()),
-            ("nul run", vec![0; 512]),
-            ("high bytes", vec![0xff; 512]),
-            ("crlf storm", b"\r\n".repeat(400)),
-        ]
-    }
-
+    /// The capability's edge payloads (`transport::payload`).
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let pair = S3Transport::loopback();
         for (name, payload) in edge_payloads() {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+            assert_eq!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }
@@ -812,9 +747,10 @@ mod tests {
         );
 
         kept.set("partner-x.s3", xcore::SecretKind::Password, &drawn);
-        let gate = http::fixture::admitting(aws::signing::OWN[0], "AKIDPROBE", &drawn);
-        let far = Session::new("eu-north-1", Some(gate));
-        let far_end = serve(far.timing_out_after(Duration::from_secs(2)), listener, 1);
+        let gate = fixture::admitting(aws::signing::OWN[0], "AKIDPROBE", &drawn);
+        let far =
+            Session::new("eu-north-1", Some(gate)).timing_out_after(Some(Duration::from_secs(2)));
+        let far_end = fixture::serving(far, listener, 1, Session::serve_one);
         near.send("in/1.edi", b"UNA")
             .expect("signed with the secret");
         let (_, events) = far_end.join().expect("thread");
