@@ -68,10 +68,9 @@ mod tests {
         assert_eq!(OBJECTS.objects(&xml).expect("read"), held);
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));
         assert_eq!(texts(&xml, "Absent").expect("read"), [] as [String; 0]);
-        assert_eq!(
-            OBJECTS.objects("<Contents><Key>unclosed").expect("read"),
-            [] as [(String, String); 0]
-        );
+        OBJECTS
+            .objects("<Contents><Key>unclosed")
+            .expect_err("a listing cut short is not all there is");
         let untagged = OBJECTS
             .objects("<Contents><Key>k</Key></Contents>")
             .expect_err("no ETag");
