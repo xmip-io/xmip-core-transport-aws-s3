@@ -254,6 +254,10 @@ impl Transport for S3Transport {
         )
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("an object is got whole by its first read")
+    }
+
     /// One object, its key the prefix and the name the Message carries,
     /// else the Location's pattern's or its identifier
     /// ([`Naming::placed`]); the key a test or a tool named, where it sent

@@ -15,21 +15,35 @@ pub const OBJECTS: Listing = Listing {
     entry: "Contents",
     name: "Key",
     stamp: "ETag",
+    folder: None,
+    next: "NextContinuationToken",
 };
 
 /// A `ListBucketResult` naming `objects` — each a key with its `ETag` —
-/// under `prefix` in `bucket`, written into one `String` as it goes.
+/// under `prefix` in `bucket`, written into one `String` as it goes, and
+/// where there are more, `next`, the token they are asked by.
 #[must_use]
-pub fn listing(bucket: &str, prefix: &str, objects: &[(String, String)]) -> String {
+pub fn listing(
+    bucket: &str,
+    prefix: &str,
+    objects: &[(String, String)],
+    next: Option<&str>,
+) -> String {
     let mut listing = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
          <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <Name>{}</Name><Prefix>{}</Prefix><KeyCount>{}</KeyCount>\
-         <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>",
+         <MaxKeys>1000</MaxKeys><IsTruncated>{}</IsTruncated>",
         escape(bucket),
         escape(prefix),
-        objects.len()
+        objects.len(),
+        next.is_some()
     );
+    if let Some(next) = next {
+        listing.push_str("<NextContinuationToken>");
+        listing.push_str(&escape(next));
+        listing.push_str("</NextContinuationToken>");
+    }
     for (key, tag) in objects {
         listing.push_str("<Contents><Key>");
         listing.push_str(&escape(key));
@@ -63,9 +77,11 @@ mod tests {
             ("in/a&b.edi".to_string(), "\"1\"".to_string()),
             ("in/<c>.edi".to_string(), "\"2\"".to_string()),
         ];
-        let xml = listing("orders", "in/", &held);
+        let xml = listing("orders", "in/", &held, Some("in/<c>.edi"));
         assert!(xml.contains("<Key>in/a&amp;b.edi</Key><ETag>&quot;1&quot;</ETag>"));
-        assert_eq!(OBJECTS.objects(&xml).expect("read"), held);
+        let (objects, next) = OBJECTS.page(&xml).expect("read");
+        assert_eq!(objects, held);
+        assert_eq!(next.as_deref(), Some("in/<c>.edi"));
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));
         assert_eq!(texts(&xml, "Absent").expect("read"), [] as [String; 0]);
         OBJECTS

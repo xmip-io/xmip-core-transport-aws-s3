@@ -160,13 +160,14 @@ impl Session {
             .query_value("prefix")
             .unwrap_or_default()
             .to_string();
-        let listed: Vec<(String, String)> = self
-            .objects
-            .listed(bucket, &prefix)
+        let after = request.query_value("continuation-token");
+        let (page, next) = self.objects.page(bucket, &prefix, after);
+        let listed: Vec<(String, String)> = page
+            .into_iter()
             .map(|(key, _, written)| (key.to_string(), etag(written)))
             .collect();
         let response = Response {
-            body: xml::listing(bucket, &prefix, &listed).into_bytes(),
+            body: xml::listing(bucket, &prefix, &listed, next).into_bytes(),
             ..Response::new(200).header("Content-Type", "application/xml")
         };
         (

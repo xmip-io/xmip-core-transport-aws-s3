@@ -21,7 +21,7 @@
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
-use transport::listed::{AsListed, Buckets, Object};
+use transport::listed::{AsListed, Buckets, Object, followed};
 use transport::{Outgoing, Presenting};
 
 use aws::signing;
@@ -151,15 +151,20 @@ impl Client {
 /// A receive's calls on a bucket, the bucket named in each: what the
 /// capability's `listed::Bucket` asks.
 impl Buckets for Client {
-    /// The keys under `prefix` in `bucket`, each with its `ETag`, as many
-    /// as one listing carries — a thousand — so a fuller prefix is taken a
-    /// thousand at a time. Where the endpoint did not answer with a
-    /// listing naming each key's `ETag`, an error.
+    /// The keys under `prefix` in `bucket`, each with its `ETag`, a
+    /// thousand an answer, each answer after the first asked by the
+    /// continuation token of the one before (`API_ListObjectsV2.html`).
+    /// Where the endpoint did not answer with a listing naming each key's
+    /// `ETag`, an error.
     fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Object>> {
-        let request = Request::new("GET", format!("/{}", encode(bucket, false)))
-            .query("list-type", "2")
-            .query("prefix", prefix);
-        crate::xml::OBJECTS.objects(self.call(request)?.text()?)
+        followed(|token| {
+            let mut request = Request::new("GET", format!("/{}", encode(bucket, false)));
+            if let Some(token) = token {
+                request = request.query("continuation-token", token);
+            }
+            let request = request.query("list-type", "2").query("prefix", prefix);
+            crate::xml::OBJECTS.page(self.call(request)?.text()?)
+        })
     }
 
     /// The object at `key` in `bucket` while it bears `etag`, the `ETag` a
@@ -254,6 +259,7 @@ mod tests {
     use crate::session::{Event, Session};
     use std::assert_matches;
     use std::sync::Arc;
+    use transport::in_memory::PAGE;
     use transport::secured::Kept;
     use transport::socket;
     use xcore::SecretKind;
@@ -325,6 +331,21 @@ mod tests {
             Event::Deleted("aws-s3://orders/in/a b.edi".to_string())
         );
         assert_eq!(events[6], Event::Refused("NoSuchKey".to_string()));
+    }
+
+    #[test]
+    fn a_listing_longer_than_one_answer_is_followed_to_its_end() {
+        let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
+        let names = || (0..=PAGE).map(|n| format!("in/{n:04} &.edi"));
+        let held = names().map(|name| (format!("orders/{name}"), Vec::new()));
+        let session = Session::new("eu-north-1", None).with_objects(held.collect());
+        let far_end = http::fixture::serving(session, listener, 2, Session::serve_one);
+        let client = Client::new(&format!("http://{address}"), "eu-north-1", "AKID", None)
+            .expect("endpoint")
+            .timing_out_after(Some(Duration::from_secs(2)));
+        let listed = client.list("orders", "in/").expect("listed");
+        assert!(listed.into_iter().map(|(name, _)| name).eq(names()));
+        far_end.join().expect("thread");
     }
 
     #[test]
