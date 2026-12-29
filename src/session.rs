@@ -168,7 +168,7 @@ impl Session {
             .collect();
         let response = Response {
             body: xml::listing(bucket, &prefix, &listed, next).into_bytes(),
-            ..Response::new(200).header("Content-Type", "application/xml")
+            ..Response::new(200).header(codec::header::CONTENT_TYPE, codec::mime::XML)
         };
         (
             Event::Listed {
@@ -186,7 +186,7 @@ impl Session {
             Some(bytes) => (
                 Event::Retrieved(origin(bucket, key)),
                 Response::new(200)
-                    .header("Content-Type", "application/octet-stream")
+                    .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM)
                     .body(bytes),
             ),
             None => no_such_key(),
@@ -197,7 +197,7 @@ impl Session {
         let tag = etag(self.objects.write(held, bytes.to_vec()));
         (
             Event::Stored(Taken::new(origin(bucket, key), bytes)),
-            Response::new(200).header("ETag", &tag),
+            Response::new(200).header(codec::header::ETAG, &tag),
         )
     }
 
@@ -230,7 +230,7 @@ fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
         Event::Refused(code.to_string()),
         Response {
             body: xml::error(code, message).into_bytes(),
-            ..Response::new(status).header("Content-Type", "application/xml")
+            ..Response::new(status).header(codec::header::CONTENT_TYPE, codec::mime::XML)
         },
     )
 }
@@ -258,7 +258,12 @@ mod tests {
         let (event, response) = session().answer(&Request::new("PUT", "/b/k").body(b"x"));
         assert_eq!(event, Event::Refused("SignatureDoesNotMatch".to_string()));
         assert_eq!(response.status, 403);
-        assert!(response.text().expect("text").contains("Authorization"));
+        assert!(
+            response
+                .text()
+                .expect("text")
+                .contains(codec::header::AUTHORIZATION)
+        );
     }
 
     #[test]
@@ -270,10 +275,10 @@ mod tests {
             event,
             Event::Stored(Taken::new("aws-s3://b/k", b"x".to_vec()))
         );
-        assert_eq!(response.header_value("ETag"), Some("\"1\""));
+        assert_eq!(response.header_value(codec::header::ETAG), Some("\"1\""));
         let (_, response) = session.answer(&signed(Request::new("PUT", "/b/k").body(b"x")));
         assert_eq!(
-            response.header_value("ETag"),
+            response.header_value(codec::header::ETAG),
             Some("\"2\""),
             "written again"
         );

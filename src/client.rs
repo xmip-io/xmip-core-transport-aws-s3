@@ -219,7 +219,8 @@ fn object(bucket: &str, key: &str) -> String {
 /// The head of the `PUT` storing an object at `key` in `bucket`, its body
 /// the object's bytes.
 fn stored(bucket: &str, key: &str) -> Request {
-    Request::new("PUT", object(bucket, key)).header("Content-Type", "application/octet-stream")
+    Request::new("PUT", object(bucket, key))
+        .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM)
 }
 
 /// The answer to a request held to a listed `ETag`: [`AsListed::Changed`]
@@ -238,7 +239,7 @@ fn created(answer: Response) -> Result<Option<String>> {
         return Ok(None);
     }
     let stored = judge(answer)?;
-    let etag = stored.header_value("ETag").map(str::to_string);
+    let etag = stored.header_value(codec::header::ETAG).map(str::to_string);
     etag.map(Some)
         .ok_or_else(|| protocol_error("S3 stored an object without saying its ETag"))
 }
@@ -403,7 +404,7 @@ mod tests {
         assert!(delete(503).expect_err("server").retryable);
         assert!(!delete(403).expect_err("forbidden").retryable);
         assert_matches!(created(Response::new(412)), Ok(None));
-        let stored = created(Response::new(200).header("ETag", "\"7\""));
+        let stored = created(Response::new(200).header(codec::header::ETAG, "\"7\""));
         assert_eq!(stored.expect("stored").as_deref(), Some("\"7\""));
         assert_matches!(created(Response::new(200)), Err(_), "stored, ETag unsaid");
         let conflict =
@@ -423,7 +424,7 @@ mod tests {
                     let answer = if status == 409 {
                         answer.body(conflict.as_bytes())
                     } else {
-                        answer.header("ETag", "\"1\"")
+                        answer.header(codec::header::ETAG, "\"1\"")
                     };
                     (r.header_value("If-None-Match").map(str::to_string), answer)
                 })
