@@ -40,7 +40,7 @@
 //! http technology, the percent-encoding from `net`, what Signature Version
 //! 4 asks of a request from the AWS crate, the flat XML scan from the
 //! capability (ADR-0044). Each request is signed by the presenter of the
-//! identity the Location is handed — xmip-core-authenticate-aws-sigv4's,
+//! identity the Location is handed — xmip-core-identity-aws-sigv4's,
 //! handed in by the build — and a far end admits through the admission it
 //! is handed (`http::signed`; ADR-0068, amendment 2026-12-04): nothing here
 //! computes a signature. The signer lived here until 2026-09-14, when
