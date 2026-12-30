@@ -64,21 +64,11 @@ impl Client {
         })
     }
 
-    /// Give up on an endpoint that stops answering after `timeout`; wait
-    /// as long as the connection does where it is `None`.
+    /// As its transport keeps it ([`aws::client::Client::kept`]).
     #[must_use]
-    pub fn timing_out_after(self, timeout: Option<Duration>) -> Self {
+    pub fn kept(self, connections: &Connections, timeout: Option<Duration>) -> Self {
         Self {
-            aws: self.aws.timing_out_after(timeout),
-        }
-    }
-
-    /// Keep connections among `connections`, which the transport holds
-    /// across every client it makes.
-    #[must_use]
-    pub fn sharing(self, connections: Connections) -> Self {
-        Self {
-            aws: self.aws.sharing(connections),
+            aws: self.aws.kept(connections, timeout),
         }
     }
 
@@ -257,10 +247,10 @@ fn judge(response: Response) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Event, Session};
+    use crate::session::Session;
     use std::assert_matches;
     use std::sync::Arc;
-    use transport::in_memory::PAGE;
+    use transport::in_memory::{Event, PAGE};
     use transport::secured::Kept;
     use transport::socket;
     use xcore::SecretKind;
@@ -280,7 +270,7 @@ mod tests {
         let endpoint = format!("http://{address}");
         let client = Client::new(&endpoint, "eu-north-1", "AKID", Some(presenting))
             .expect("endpoint")
-            .timing_out_after(Some(Duration::from_secs(2)));
+            .kept(&Connections::new(), Some(Duration::from_secs(2)));
         (client, far_end)
     }
 
@@ -343,7 +333,7 @@ mod tests {
         let far_end = http::fixture::serving(session, listener, 2, Session::serve_one);
         let client = Client::new(&format!("http://{address}"), "eu-north-1", "AKID", None)
             .expect("endpoint")
-            .timing_out_after(Some(Duration::from_secs(2)));
+            .kept(&Connections::new(), Some(Duration::from_secs(2)));
         let listed = client.list("orders", "in/").expect("listed");
         assert!(listed.into_iter().map(|(name, _)| name).eq(names()));
         far_end.join().expect("thread");
@@ -433,7 +423,7 @@ mod tests {
         });
         let client = Client::new(&format!("http://{address}"), "eu-north-1", "AKID", None)
             .expect("endpoint")
-            .timing_out_after(Some(Duration::from_secs(2)));
+            .kept(&Connections::new(), Some(Duration::from_secs(2)));
         let stored = client.put_new("orders", "a.edi", b"x").expect("stored");
         assert_eq!(stored.as_deref(), Some("\"1\""));
         let conditions = far_end.join().expect("thread");

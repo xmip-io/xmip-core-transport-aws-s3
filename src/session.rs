@@ -22,7 +22,7 @@ use std::time::Duration;
 use transport::Taken;
 use transport::admit::Admit;
 use transport::error::Result;
-use transport::in_memory::Objects;
+use transport::in_memory::{Event, Objects};
 
 use crate::client::SERVICE;
 use crate::origin;
@@ -30,21 +30,6 @@ use crate::xml;
 use codec::percent::decode;
 use http::server;
 use net::http::{Request, Response};
-
-/// What the client did, as [`Session::serve_one`] reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The client listed `prefix` in `bucket`.
-    Listed { bucket: String, prefix: String },
-    /// The client fetched this object.
-    Retrieved(String),
-    /// The client stored an object; here is the Stream.
-    Stored(Taken),
-    /// The client deleted this object.
-    Deleted(String),
-    /// The client was answered with this S3 error code.
-    Refused(String),
-}
 
 /// The far end: one region's objects, held in memory.
 pub struct Session {

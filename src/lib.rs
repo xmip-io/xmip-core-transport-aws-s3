@@ -87,15 +87,17 @@ use std::time::Duration;
 #[cfg(feature = "default")]
 pub use client::Client;
 #[cfg(feature = "default")]
-use http::endpoint::Connections;
+pub use http::endpoint::Connections;
 #[cfg(feature = "default")]
 use net::Target;
 #[cfg(feature = "default")]
-pub use session::{Event, Session};
+pub use session::Session;
 #[cfg(feature = "default")]
 use transport::admit::Admit;
 #[cfg(feature = "default")]
 use transport::error::Result;
+#[cfg(feature = "default")]
+pub use transport::in_memory::Event;
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
@@ -198,10 +200,8 @@ impl S3Transport {
     /// Where the endpoint is not an HTTP URL.
     pub fn client(&self) -> Result<Client> {
         let presenting = self.presenting.clone();
-        let client = Client::new(&self.endpoint, &self.region, &self.access_key, presenting)?;
-        Ok(client
-            .sharing(self.connections.clone())
-            .timing_out_after(self.timeout))
+        Client::new(&self.endpoint, &self.region, &self.access_key, presenting)
+            .map(|client| client.kept(&self.connections, self.timeout))
     }
 
     /// A far end in this transport's region, admitting through what it is

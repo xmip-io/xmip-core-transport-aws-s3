@@ -4,13 +4,12 @@
 //!
 //! [`Session`]: crate::Session
 
-use net::Endpoint;
 use transport::error::Result;
-use transport::listening::{self, Served};
+use transport::in_memory;
 use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-use transport::{ArrivalIdentity, Configured, Transport, socket};
+use transport::{ArrivalIdentity, Configured, Transport};
 
-use crate::{Event, S3Transport};
+use crate::S3Transport;
 
 /// What the loopback pair agrees on: one bucket, one object put there, one
 /// access key ID in one region that the near end signs as.
@@ -43,14 +42,7 @@ impl Loopback for S3Transport {
     /// call, so the session serves one request at a time until one stored.
     fn far_end(&self) -> Result<Box<dyn FarEnd>> {
         let mut session = self.session();
-        let bound = socket::bind_tcp(&Endpoint::parse(&self.endpoint)?.address())?;
-        Ok(listening::serving_until_taken(bound, move |listener| {
-            Ok(match session.serve_one(listener)? {
-                Event::Stored(arrived) => Served::Taken(arrived),
-                Event::Refused(code) => Served::Refused(code),
-                _ => Served::Next,
-            })
-        }))
+        in_memory::storing(&self.endpoint, move |listener| session.serve_one(listener))
     }
 
     /// Put the payload as one object, from a fresh near end signing as
