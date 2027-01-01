@@ -15,9 +15,14 @@ pub const OBJECTS: Listing = Listing {
     entry: "Contents",
     name: "Key",
     stamp: "ETag",
+    modified: "LastModified",
     folder: None,
     next: "NextContinuationToken",
 };
+
+/// When every object the service's side here holds was written, as S3 writes
+/// a moment: it keeps no time of its own.
+pub const WRITTEN: &str = "2026-10-04T08:00:00.000Z";
 
 /// A `ListBucketResult` naming `objects` — each a key with its `ETag` —
 /// under `prefix` in `bucket`, written into one `String` as it goes, and
@@ -49,7 +54,9 @@ pub fn listing(
         listing.push_str(&escape(key));
         listing.push_str("</Key><ETag>");
         listing.push_str(&escape(tag));
-        listing.push_str("</ETag></Contents>");
+        listing.push_str("</ETag><LastModified>");
+        listing.push_str(WRITTEN);
+        listing.push_str("</LastModified></Contents>");
     }
     listing.push_str("</ListBucketResult>");
     listing
@@ -80,6 +87,9 @@ mod tests {
         let xml = listing("orders", "in/", &held, Some("in/<c>.edi"));
         assert!(xml.contains("<Key>in/a&amp;b.edi</Key><ETag>&quot;1&quot;</ETag>"));
         let (objects, next) = OBJECTS.page(&xml).expect("read");
+        let held: Vec<_> = (held.into_iter())
+            .map(|(name, stamp)| transport::listed::Entry::new(name, stamp, Some(WRITTEN)))
+            .collect();
         assert_eq!(objects, held);
         assert_eq!(next.as_deref(), Some("in/<c>.edi"));
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));

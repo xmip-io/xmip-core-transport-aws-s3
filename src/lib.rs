@@ -496,7 +496,11 @@ mod tests {
             .expect("list");
         assert_eq!(
             left,
-            [("in/3.edi".to_string(), "\"3\"".to_string())],
+            [transport::listed::Entry::new(
+                "in/3.edi".to_string(),
+                "\"3\"".to_string(),
+                Some("2026-10-04T08:00:00Z")
+            )],
             "still there"
         );
         let (session, events) = far_end.join().expect("thread");

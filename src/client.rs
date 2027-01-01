@@ -21,7 +21,7 @@
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
-use transport::listed::{AsListed, Buckets, Object, followed};
+use transport::listed::{AsListed, Buckets, Entry, followed};
 use transport::{Outgoing, Presenting};
 
 use aws::signing;
@@ -146,7 +146,7 @@ impl Buckets for Client {
     /// continuation token of the one before (`API_ListObjectsV2.html`).
     /// Where the endpoint did not answer with a listing naming each key's
     /// `ETag`, an error.
-    fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Object>> {
+    fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Entry>> {
         followed(|token| {
             let mut request = Request::new("GET", format!("/{}", encode(bucket, false)));
             if let Some(token) = token {
@@ -248,6 +248,7 @@ fn judge(response: Response) -> Result<Response> {
 mod tests {
     use super::*;
     use crate::session::Session;
+    use crate::xml::WRITTEN;
     use std::assert_matches;
     use std::sync::Arc;
     use transport::in_memory::{Event, PAGE};
@@ -294,10 +295,14 @@ mod tests {
         let listed = client.list("orders", "in/").expect("list");
         assert_eq!(
             listed,
-            vec![("in/a b.edi".to_string(), "\"1\"".to_string())],
+            vec![Entry::new(
+                "in/a b.edi".to_string(),
+                "\"1\"".to_string(),
+                Some(WRITTEN)
+            )],
             "the first object written"
         );
-        let tag = &listed[0].1;
+        let tag = &listed[0].stamp;
         assert_eq!(
             client.get("orders", "in/a b.edi").expect("get"),
             Some(b"UNA".to_vec())
@@ -335,7 +340,7 @@ mod tests {
             .expect("endpoint")
             .kept(&Connections::new(), Some(Duration::from_secs(2)));
         let listed = client.list("orders", "in/").expect("listed");
-        assert!(listed.into_iter().map(|(name, _)| name).eq(names()));
+        assert!(listed.into_iter().map(|entry| entry.name).eq(names()));
         far_end.join().expect("thread");
     }
 

@@ -270,7 +270,8 @@ mod tests {
         let (_, response) = session.answer(&signed(Request::new("GET", "/b").query("prefix", "k")));
         let listing = response.text().expect("text");
         let listed = xml::OBJECTS.objects(listing).expect("read");
-        assert_eq!(listed, [("k".to_string(), "\"2\"".to_string())]);
+        let k = transport::listed::Entry::new("k".into(), "\"2\"".into(), Some(xml::WRITTEN));
+        assert_eq!(listed, [k]);
         let (_, response) = session.answer(&signed(Request::new("GET", "/b").query("prefix", "z")));
         assert!(!response.text().expect("text").contains("<Key>"));
         let (event, response) = session.answer(&signed(Request::new("DELETE", "/b/k")));
